@@ -4,6 +4,30 @@ const forkTsCheckerWebpackPlugin = require('react-dev-utils/ForkTsCheckerWebpack
 const chalk = require('react-dev-utils/chalk');
 const {collectDiagnostics} = require('./diagnostics');
 const ui = require('./terminalUi');
+const logBridge = require('./logBridge');
+
+function formatDiagnostic(group) {
+    const lines = [];
+    if (group.file) {
+        lines.push(group.file);
+    }
+    (group.items || []).forEach(item => {
+        const rule = item.rule ? `  ${item.rule}` : '';
+        lines.push(`${item.loc ? `${item.loc}  ` : ''}${item.text || ''}${rule}`.trim());
+    });
+    (group.raw || []).forEach(line => lines.push(line));
+    return lines.join('\n');
+}
+
+function emitDiagnostics(level, groups) {
+    const time = new Date().toISOString();
+    (groups || []).forEach(group => {
+        const message = formatDiagnostic(group);
+        if (message) {
+            logBridge.emit({time, source: 'compiler', level, message});
+        }
+    });
+}
 
 function createCompiler({
     appName, appVersion, config, urls, useYarn, useTypeScript, webpack,
@@ -43,6 +67,16 @@ function createCompiler({
 
         ui.setDiagnostics({errors, hiddenErrors, warnings});
         ui.end();
+        emitDiagnostics('error', errors);
+        emitDiagnostics('warn', warnings);
+        if (hiddenErrors) {
+            logBridge.emit({
+                time: new Date().toISOString(),
+                source: 'compiler',
+                level: 'error',
+                message: `${hiddenErrors} more error${hiddenErrors > 1 ? 's' : ''} hidden. Fix this one first.`,
+            });
+        }
 
         if (errors.length) {
             ui.printResult('error', 'Failed to compile');

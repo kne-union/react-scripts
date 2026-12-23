@@ -2,6 +2,7 @@
 
 const {spawn} = require('child_process');
 const ui = require('./terminalUi');
+const logBridge = require('./logBridge');
 
 const LOG_LIMIT = 5000;
 const OPTIONS = ['left', 'right', 'hidden', 'before'];
@@ -65,7 +66,7 @@ function run(command, cwd) {
     const pending = {stdout: '', stderr: ''};
     Object.assign(command, {status: 'running', lines: [], revision: 0});
 
-    const pushLine = line => {
+    const pushLine = (line, stream) => {
         // Keep colors, drop cursor moves and clears that would break the screen.
         const text = line.replace(/\t/g, '  ').replace(/\r/g, '').replace(/\u001B(?:\[[0-9;?]*[A-Za-ln-z]|c)/g, '');
         if (!text) {
@@ -76,6 +77,13 @@ function run(command, cwd) {
             command.lines.shift();
         }
         ui.commandChanged(command, text);
+        logBridge.emit({
+            time: new Date().toISOString(),
+            source: 'backend',
+            level: stream === 'stderr' ? 'error' : 'log',
+            message: text,
+            command: command.name,
+        });
     };
 
     return new Promise(resolve => {
@@ -93,20 +101,20 @@ function run(command, cwd) {
             child[stream].on('data', chunk => {
                 const parts = (pending[stream] + chunk).split('\n');
                 pending[stream] = parts.pop();
-                parts.forEach(pushLine);
+                parts.forEach(line => pushLine(line, stream));
             });
         });
 
         const finish = (status, code) => {
             children = children.filter(item => item !== child);
-            pushLine(pending.stdout);
-            pushLine(pending.stderr);
+            pushLine(pending.stdout, 'stdout');
+            pushLine(pending.stderr, 'stderr');
             Object.assign(command, {status, failed: status === 'failed' || code > 0});
             ui.commandChanged(command);
             resolve(code);
         };
         child.on('error', err => {
-            pushLine(err.message);
+            pushLine(err.message, 'stderr');
             finish('failed', 1);
         });
         // `close` fires after the output streams end, so no last line is lost.
