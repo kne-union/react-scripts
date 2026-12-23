@@ -24,6 +24,7 @@ const WorkboxWebpackPlugin = require('workbox-webpack-plugin');
 const ModuleScopePlugin = require('react-dev-utils/ModuleScopePlugin');
 const getCSSModuleLocalIdent = require('react-dev-utils/getCSSModuleLocalIdent');
 const ESLintPlugin = require('eslint-webpack-plugin');
+const ESLintCachedModulesPlugin = require('./eslintCachedModulesPlugin');
 const paths = require('./paths');
 const modules = require('./modules');
 const getClientEnvironment = require('./env');
@@ -33,11 +34,11 @@ const ForkTsCheckerWebpackPlugin =
     ? require('react-dev-utils/ForkTsCheckerWarningWebpackPlugin')
     : require('react-dev-utils/ForkTsCheckerWebpackPlugin');
 const ReactRefreshWebpackPlugin = require('@pmmmwh/react-refresh-webpack-plugin');
-// @remove-on-eject-begin
-const getCacheIdentifier = require('react-dev-utils/getCacheIdentifier');
-// @remove-on-eject-end
 const createEnvironmentHash = require('./webpack/persistentCache/createEnvironmentHash');
 const browserslist = require('browserslist');
+const {
+  createDependencyTransformPredicate,
+} = require('./dependencyTransform');
 
 // Source maps are resource heavy and can cause out of memory issue for large source files.
 const shouldUseSourceMap = process.env.GENERATE_SOURCEMAP !== 'false';
@@ -114,6 +115,30 @@ module.exports = function (webpackEnv) {
   const env = getClientEnvironment(paths.publicUrlOrPath.slice(0, -1));
 
   const shouldUseReactRefresh = env.raw.FAST_REFRESH;
+  const swcEnvTargets = browserslist(undefined, {
+    path: paths.appPath,
+    env: isEnvProduction ? 'production' : 'development',
+  });
+  const shouldTransformDependency = createDependencyTransformPredicate({
+    targets: swcEnvTargets,
+    appDirectory: paths.appPath,
+  });
+  const createAppSwcOptions = parser => ({
+    jsc: {
+      parser,
+      transform: {
+        react: {
+          runtime: hasJsxRuntime ? 'automatic' : 'classic',
+          development: isEnvDevelopment,
+          refresh: Boolean(isEnvDevelopment && shouldUseReactRefresh),
+        },
+      },
+    },
+    env: {
+      targets: swcEnvTargets,
+    },
+    sourceMaps: shouldUseSourceMap,
+  });
 
   // common function to get style loaders
   const getStyleLoaders = (cssOptions, preProcessor) => {
@@ -373,16 +398,7 @@ module.exports = function (webpackEnv) {
               test: /\.svg$/,
               use: [
                 {
-                  loader: require.resolve('@svgr/webpack'),
-                  options: {
-                    prettier: false,
-                    svgo: false,
-                    svgoConfig: {
-                      plugins: [{ removeViewBox: false }],
-                    },
-                    titleProp: true,
-                    ref: true,
-                  },
+                  loader: require.resolve('./svgComponentLoader'),
                 },
                 {
                   loader: require.resolve('file-loader'),
@@ -395,63 +411,49 @@ module.exports = function (webpackEnv) {
                 and: [/\.(ts|tsx|js|jsx|md|mdx)$/],
               },
             },
-            // Process application JS with Babel.
-            // The preset includes JSX, Flow, TypeScript, and some ESnext features.
+            // Process application JS/TS with SWC.
+            // React Compiler is injected later by modules-dev via jsc.transform.reactCompiler.
             {
-              test: /\.(js|mjs|jsx|ts|tsx)$/,
+              test: /\.(js|mjs|jsx)$/,
               include: paths.appSrc,
-              loader: require.resolve('babel-loader'),
-              options: {
-                customize: require.resolve(
-                  'babel-preset-react-app/webpack-overrides'
-                ),
-                presets: [
-                  [
-                    require.resolve('babel-preset-react-app'),
-                    {
-                      runtime: hasJsxRuntime ? 'automatic' : 'classic',
-                    },
-                  ],
-                ],
-                // @remove-on-eject-begin
-                babelrc: false,
-                configFile: false,
-                // Make sure we have a unique cache identifier, erring on the
-                // side of caution.
-                // We remove this when the user ejects because the default
-                // is sane and uses Babel options. Instead of options, we use
-                // the react-scripts and babel-preset-react-app versions.
-                cacheIdentifier: getCacheIdentifier(
-                  isEnvProduction
-                    ? 'production'
-                    : isEnvDevelopment && 'development',
-                  [
-                    'babel-plugin-named-asset-import',
-                    'babel-preset-react-app',
-                    'react-dev-utils',
-                    'react-scripts',
-                  ]
-                ),
-                // @remove-on-eject-end
-                plugins: [
-                  isEnvDevelopment &&
-                    shouldUseReactRefresh &&
-                    require.resolve('react-refresh/babel'),
-                ].filter(Boolean),
-                // This is a feature of `babel-loader` for webpack (not Babel itself).
-                // It enables caching results in ./node_modules/.cache/babel-loader/
-                // directory for faster rebuilds.
-                cacheDirectory: true,
-                // See #6846 for context on why cacheCompression is disabled
-                cacheCompression: false,
-                compact: isEnvProduction,
-              },
+              loader: require.resolve('./swcLoaderCompat'),
+              options: createAppSwcOptions({
+                syntax: 'ecmascript',
+                jsx: true,
+                dynamicImport: true,
+                exportDefaultFrom: true,
+                exportNamespaceFrom: true,
+              }),
+            },
+            {
+              test: /\.ts$/,
+              include: paths.appSrc,
+              loader: require.resolve('./swcLoaderCompat'),
+              options: createAppSwcOptions({
+                syntax: 'typescript',
+                tsx: false,
+                dynamicImport: true,
+              }),
+            },
+            {
+              test: /\.tsx$/,
+              include: paths.appSrc,
+              loader: require.resolve('./swcLoaderCompat'),
+              options: createAppSwcOptions({
+                syntax: 'typescript',
+                tsx: true,
+                dynamicImport: true,
+              }),
             },
             // Process any JS outside of the app with SWC.
             // Unlike the application JS, we only compile the standard ES features.
+            // Skip files the target browsers can already parse, including published
+            // packages that no longer contain JSX. Parse failures still go through SWC.
             {
               test: /\.(js|mjs)$/,
-              exclude: /@babel(?:\/|\\{1,2})runtime/,
+              exclude: resourcePath =>
+                /@babel(?:\/|\\{1,2})runtime/.test(resourcePath) ||
+                !shouldTransformDependency(resourcePath),
               loader: require.resolve('./swcLoaderCompat'),
               options: {
                 jsc: {
@@ -464,10 +466,7 @@ module.exports = function (webpackEnv) {
                   },
                 },
                 env: {
-                  targets: browserslist(undefined, {
-                    path: paths.appPath,
-                    env: isEnvProduction ? 'production' : 'development',
-                  }),
+                  targets: swcEnvTargets,
                 },
                 sourceMaps: shouldUseSourceMap,
               },
@@ -733,6 +732,7 @@ module.exports = function (webpackEnv) {
             infrastructure: 'silent',
           },
         }),
+      !disableESLintPlugin && new ESLintCachedModulesPlugin(),
       !disableESLintPlugin &&
         new ESLintPlugin({
           // Plugin options
