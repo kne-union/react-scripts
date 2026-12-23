@@ -23,21 +23,16 @@ process.on('unhandledRejection', err => {
 require('../config/env');
 
 const path = require('path');
-const chalk = require('react-dev-utils/chalk');
 const fs = require('fs-extra');
 const bfj = require('bfj');
 const webpack = require('webpack');
 const configFactory = require('../config/webpack.config');
 const paths = require('../config/paths');
-const checkRequiredFiles = require('react-dev-utils/checkRequiredFiles');
-const formatWebpackMessages = require('react-dev-utils/formatWebpackMessages');
-const printHostingInstructions = require('react-dev-utils/printHostingInstructions');
-const FileSizeReporter = require('react-dev-utils/FileSizeReporter');
-const printBuildError = require('react-dev-utils/printBuildError');
-
-const measureFileSizesBeforeBuild = FileSizeReporter.measureFileSizesBeforeBuild;
-const printFileSizesAfterBuild = FileSizeReporter.printFileSizesAfterBuild;
-const useYarn = fs.existsSync(paths.yarnLockFile);
+const checkRequiredFiles = require('./utils/checkRequiredFiles');
+const {measureFileSizesBeforeBuild} = require('react-dev-utils/FileSizeReporter');
+const {collectDiagnostics, count} = require('./utils/diagnostics');
+const printBuildReport = require('./utils/buildReport');
+const ui = require('./utils/terminalUi');
 
 // These sizes are pretty large. We'll warn for bundles exceeding them.
 const WARN_AFTER_BUNDLE_GZIP_SIZE = 512 * 1024;
@@ -75,33 +70,35 @@ checkBrowsers(paths.appPath, isInteractive)
         return build(previousFileSizes);
     })
     .then(({stats, previousFileSizes, warnings}) => {
-        if (warnings.length) {
-            console.log(chalk.yellow('Compiled with warnings.\n'));
-            console.log(warnings.join('\n\n'));
-            console.log('\nSearch for the ' + chalk.underline(chalk.yellow('keywords')) + ' to learn more about each warning.');
-            console.log('To ignore, add ' + chalk.cyan('// eslint-disable-next-line') + ' to the line before.\n');
+        const warningCount = count(warnings);
+        ui.end();
+        if (warningCount) {
+            ui.printResult('warning', `Built with ${warningCount} warning${warningCount > 1 ? 's' : ''}`);
+            ui.printDiagnostics('warning', warnings, {preview: ui.WARNING_PREVIEW});
         } else {
-            console.log(chalk.green('Compiled successfully.\n'));
+            ui.printResult('success', 'Built successfully');
         }
-
-        console.log('File sizes after gzip:\n');
-        printFileSizesAfterBuild(stats, previousFileSizes, paths.appBuild, WARN_AFTER_BUNDLE_GZIP_SIZE, WARN_AFTER_CHUNK_GZIP_SIZE);
-        console.log();
-
-        const appPackage = require(paths.appPackageJson);
-        const publicUrl = paths.publicUrlOrPath;
-        const publicPath = config.output.publicPath;
-        const buildFolder = path.relative(process.cwd(), paths.appBuild);
-        printHostingInstructions(appPackage, publicUrl, publicPath, buildFolder, useYarn);
+        printBuildReport({
+            stats,
+            previousFileSizes,
+            limits: {main: WARN_AFTER_BUNDLE_GZIP_SIZE, chunk: WARN_AFTER_CHUNK_GZIP_SIZE},
+            buildFolder: path.relative(process.cwd(), paths.appBuild),
+            publicPath: config.output.publicPath,
+        });
     }, err => {
         const tscCompileOnError = process.env.TSC_COMPILE_ON_ERROR === 'true';
+        ui.end();
         if (tscCompileOnError) {
-            console.log(chalk.yellow('Compiled with the following type errors (you may want to check these before deploying your app):\n'));
-            printBuildError(err);
+            ui.printResult('warning', 'Built with type errors, check them before deploying');
         } else {
-            console.log(chalk.red('Failed to compile.\n'));
-            printBuildError(err);
+            ui.printResult('error', (err && err.title) || 'Failed to build');
+        }
+        if (err && err.diagnostics) {
+            ui.printDiagnostics(tscCompileOnError ? 'warning' : 'error', err.diagnostics, {hidden: err.hiddenErrors});
+        } else {
             console.error(err);
+        }
+        if (!tscCompileOnError) {
             process.exit(1);
         }
     })
@@ -115,49 +112,54 @@ checkBrowsers(paths.appPath, isInteractive)
 
 // Create the production build and print the deployment instructions.
 function build(previousFileSizes) {
-    console.log('Creating an optimized production build...');
+    const {name, version} = require(paths.appPackageJson);
+    ui.setProject({name, version, tag: 'production'});
+    ui.begin('Building');
 
     const compiler = webpack(config);
+    new webpack.ProgressPlugin({activeModules: false, entries: true, handler: ui.progress}).apply(compiler);
     return new Promise((resolve, reject) => {
-        compiler.run((err, stats) => {
-            let messages;
+        compiler.run(async (err, stats) => {
+            if (!err && !stats.hasErrors()) {
+                await ui.complete();
+            }
+            let json;
             if (err) {
                 if (!err.message) {
                     return reject(err);
                 }
 
-                let errMessage = err.message;
+                let message = err.message;
 
                 // Add additional information for postcss errors
                 if (Object.prototype.hasOwnProperty.call(err, 'postcssNode')) {
-                    errMessage += '\nCompileError: Begins at CSS selector ' + err['postcssNode'].selector;
+                    message += '\nCompileError: Begins at CSS selector ' + err['postcssNode'].selector;
                 }
 
-                messages = formatWebpackMessages({
-                    errors: [errMessage], warnings: [],
-                });
+                // `bail` hands over the raw error, so locate it here as stats would.
+                const moduleName = err.module && err.module.readableIdentifier(compiler.requestShortener);
+                const loc = err.loc && err.loc.start ? `${err.loc.start.line}:${err.loc.start.column}` : '';
+                json = {errors: [{message, moduleName, loc}], warnings: []};
             } else {
-                messages = formatWebpackMessages(stats.toJson({all: false, warnings: true, errors: true}));
+                json = stats.toJson({all: false, warnings: true, errors: true});
             }
-            if (messages.errors.length) {
-                // Only keep the first error. Others are often indicative
-                // of the same problem, but confuse the reader with noise.
-                if (messages.errors.length > 1) {
-                    messages.errors.length = 1;
-                }
-                return reject(new Error(messages.errors.join('\n\n')));
+            const {errors, hiddenErrors, warnings} = collectDiagnostics(json);
+            if (errors.length) {
+                return reject(Object.assign(new Error('Failed to build'), {diagnostics: errors, hiddenErrors}));
             }
-            if (process.env.CI && (typeof process.env.CI !== 'string' || process.env.CI.toLowerCase() !== 'false') && messages.warnings.length) {
+            if (process.env.CI && (typeof process.env.CI !== 'string' || process.env.CI.toLowerCase() !== 'false') && json.warnings.length) {
                 // Ignore sourcemap warnings in CI builds. See #8227 for more info.
-                const filteredWarnings = messages.warnings.filter(w => !/Failed to parse source map/.test(w));
-                if (filteredWarnings.length) {
-                    console.log(chalk.yellow('\nTreating warnings as errors because process.env.CI = true.\n' + 'Most CI servers set it automatically.\n'));
-                    return reject(new Error(filteredWarnings.join('\n\n')));
+                const filtered = json.warnings.filter(w => !/Failed to parse source map/.test(w.message));
+                if (filtered.length) {
+                    return reject(Object.assign(new Error('Failed to build'), {
+                        title: 'Failed to build: warnings are treated as errors because process.env.CI = true',
+                        diagnostics: collectDiagnostics({warnings: filtered}).warnings,
+                    }));
                 }
             }
 
             const resolveArgs = {
-                stats, previousFileSizes, warnings: messages.warnings,
+                stats, previousFileSizes, warnings,
             };
 
             if (writeStatsJson) {

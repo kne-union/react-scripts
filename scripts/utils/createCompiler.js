@@ -1,0 +1,87 @@
+'use strict';
+
+const forkTsCheckerWebpackPlugin = require('react-dev-utils/ForkTsCheckerWebpackPlugin');
+const chalk = require('react-dev-utils/chalk');
+const {collectDiagnostics} = require('./diagnostics');
+const ui = require('./terminalUi');
+
+function createCompiler({
+    appName, appVersion, config, urls, useYarn, useTypeScript, webpack,
+}) {
+    let compiler;
+    try {
+        compiler = webpack(config);
+    } catch (err) {
+        console.log(chalk.red('Failed to compile.'));
+        console.log();
+        console.log(err.message || err);
+        console.log();
+        process.exit(1);
+    }
+
+    ui.setProject({name: appName, version: appVersion, tag: 'development', urls});
+    new webpack.ProgressPlugin({activeModules: false, entries: true, handler: ui.progress}).apply(compiler);
+
+    compiler.hooks.invalid.tap('invalid', () => {
+        ui.begin('Compiling', {clear: true});
+    });
+
+    let tsMessagesPromise;
+
+    if (useTypeScript) {
+        forkTsCheckerWebpackPlugin
+            .getCompilerHooks(compiler)
+            .waiting.tap('awaitingTypeScriptCheck', () => {
+                ui.progress(0.99, 'waiting for typecheck');
+            });
+    }
+
+    const report = stats => {
+        const {errors, hiddenErrors, warnings, warningCount} = collectDiagnostics(stats.toJson({
+            all: false, warnings: true, errors: true,
+        }));
+
+        ui.setDiagnostics({errors, hiddenErrors, warnings});
+        ui.end();
+
+        if (errors.length) {
+            ui.printResult('error', 'Failed to compile');
+            ui.printDiagnostics('error', errors, {hidden: hiddenErrors});
+            ui.printDiagnostics('warning', warnings, {preview: ui.WARNING_PREVIEW});
+        } else if (warnings.length) {
+            ui.printResult('warning', `Compiled with ${warningCount} warning${warningCount > 1 ? 's' : ''}`, `Not optimized. For production run ${useYarn ? 'yarn' : 'npm run'} build`);
+            ui.printDiagnostics('warning', warnings, {preview: ui.WARNING_PREVIEW});
+        } else {
+            ui.printResult('success', 'Compiled successfully', `Not optimized. For production run ${useYarn ? 'yarn' : 'npm run'} build`);
+        }
+    };
+
+    compiler.hooks.done.tap('done', stats => {
+        if (stats.hasErrors()) {
+            report(stats);
+            return;
+        }
+        // Not returned to webpack: the dev server should not wait for the bar.
+        ui.complete().then(current => current && report(stats));
+    });
+
+    const isSmokeTest = process.argv.some(arg => arg.indexOf('--smoke-test') > -1);
+    if (isSmokeTest) {
+        compiler.hooks.failed.tap('smokeTest', async () => {
+            await tsMessagesPromise;
+            process.exit(1);
+        });
+        compiler.hooks.done.tap('smokeTest', async stats => {
+            await tsMessagesPromise;
+            if (stats.hasErrors() || stats.hasWarnings()) {
+                process.exit(1);
+            } else {
+                process.exit(0);
+            }
+        });
+    }
+
+    return compiler;
+}
+
+module.exports = createCompiler;

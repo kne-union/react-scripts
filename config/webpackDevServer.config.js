@@ -97,6 +97,9 @@ module.exports = function (proxy, allowedHost) {
       // from the root.
       // remove last slash so user can land on `/test` instead of `/test/`
       publicPath: paths.publicUrlOrPath.slice(0, -1),
+      // createCompiler prints the compile result. Hide webpack's own stats line
+      // so "webpack compiled successfully" does not land after that summary.
+      stats: false,
     },
 
     https: getHttpsConfig(),
@@ -107,29 +110,41 @@ module.exports = function (proxy, allowedHost) {
       disableDotRule: true,
       index: paths.publicUrlOrPath,
     },
-    // `proxy` is run between `before` and `after` `webpack-dev-server` hooks
+    // `proxy` is applied with the rest of the dev-server stack, after the
+    // middlewares registered at the start of setupMiddlewares.
     proxy,
-    onBeforeSetupMiddleware(devServer) {
-      // Keep `evalSourceMapMiddleware`
-      // middlewares before `redirectServedPath` otherwise will not have any effect
-      // This lets us fetch source contents from webpack for the error overlay
+    // webpack-dev-server 4 deprecates onBeforeSetupMiddleware / onAfterSetupMiddleware.
+    // Those warnings print during the first compile and break the progress line.
+    setupMiddlewares(middlewares, devServer) {
+      // Register on the app before returning. webpack-dev-server mounts the
+      // returned stack afterwards, which keeps the old hook order:
+      // eval source map, setupProxy, then compression and webpack-dev-middleware.
+      // Keep evalSourceMapMiddleware ahead of redirectServedPath, otherwise the
+      // error overlay cannot fetch sources.
       devServer.app.use(evalSourceMapMiddleware(devServer));
 
       if (fs.existsSync(paths.proxySetup)) {
         // This registers user provided middleware for proxy reasons
         require(paths.proxySetup)(devServer.app);
       }
-    },
-    onAfterSetupMiddleware(devServer) {
+
       // Redirect to `PUBLIC_URL` or `homepage` from `package.json` if url not match
-      devServer.app.use(redirectServedPath(paths.publicUrlOrPath));
+      middlewares.push({
+        name: 'redirect-served-path',
+        middleware: redirectServedPath(paths.publicUrlOrPath),
+      });
 
       // This service worker file is effectively a 'no-op' that will reset any
       // previous service worker registered for the same host:port combination.
       // We do this in development to avoid hitting the production cache if
       // it used the same host and port.
       // https://github.com/facebook/create-react-app/issues/2272#issuecomment-302832432
-      devServer.app.use(noopServiceWorkerMiddleware(paths.publicUrlOrPath));
+      middlewares.push({
+        name: 'noop-service-worker',
+        middleware: noopServiceWorkerMiddleware(paths.publicUrlOrPath),
+      });
+
+      return middlewares;
     },
   };
 };
