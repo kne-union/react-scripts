@@ -19,6 +19,13 @@ ui.setDiagnostics({
 });
 assert.deepStrictEqual(ui.listPanels(), ['server', 'Errors', 'Warnings', 'mock']);
 
+const logBridge = require('./logBridge');
+const proxyRecords = [];
+const stopProxy = logBridge.subscribe(record => {
+    if (record.command === 'proxy') {
+        proxyRecords.push(record);
+    }
+});
 ui.captureProxy();
 console.info('[HPM] Proxy created: /api  -> http://localhost:8040');
 console.log('Proxy error: Could not proxy request /api from localhost to http://localhost:8040.');
@@ -26,6 +33,11 @@ console.log('See https://nodejs.org/api/errors.html#errors_common_system_errors 
 console.log('');
 console.log('still visible');
 assert.deepStrictEqual(ui.listPanels(), ['server', 'Errors', 'Warnings', 'mock', 'Proxy']);
+stopProxy();
+assert.strictEqual(proxyRecords.length, 3);
+assert.strictEqual(proxyRecords[0].message, '[HPM] Proxy created: /api  -> http://localhost:8040');
+assert.strictEqual(proxyRecords[1].level, 'error');
+assert.match(proxyRecords[2].message, /^See https:\/\/nodejs\.org\/api\/errors\.html/);
 
 const printed = spawnSync(process.execPath, ['-e', `
     const ui = require(${JSON.stringify(uiPath)});
@@ -54,5 +66,6 @@ const banner = spawnSync(process.execPath, ['-e', `
 `], {encoding: 'utf8'});
 assert.strictEqual(banner.status, 0, banner.stderr);
 assert.match(banner.stdout, /Powered by kne-union {2}https:\/\/github\.com\/kne-union/);
+assert.match(banner.stdout, new RegExp(`Directory\\s+${process.cwd().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 
 console.log('terminalUi tests passed');

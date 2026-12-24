@@ -1,6 +1,20 @@
 'use strict';
 
 const listeners = new Set();
+let compileProgress = null;
+
+function setCompileProgress(next) {
+    compileProgress = next ? {
+        running: Boolean(next.running),
+        ratio: Number(next.ratio) || 0,
+        detail: next.detail ? String(next.detail) : '',
+        label: next.label ? String(next.label) : 'Compiling'
+    } : null;
+}
+
+function getCompileProgress() {
+    return compileProgress;
+}
 
 function emit(record) {
     listeners.forEach(listener => {
@@ -20,4 +34,4 @@ function subscribe(listener) {
     return () => listeners.delete(listener);
 }
 
-module.exports = {emit, subscribe};
+module.exports = {emit, subscribe, setCompileProgress, getCompileProgress};
