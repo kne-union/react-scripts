@@ -78,6 +78,20 @@ function createCompiler({
             });
         }
 
+        // A clean compile emits no diagnostics. The web terminal and MCP treat
+        // an empty compiler log as still compiling, so record the result itself.
+        const resultMessage = errors.length
+            ? 'Failed to compile'
+            : warnings.length
+                ? `Compiled with ${warningCount} warning${warningCount > 1 ? 's' : ''}`
+                : 'Compiled successfully';
+        logBridge.emit({
+            time: new Date().toISOString(),
+            source: 'compiler',
+            level: errors.length ? 'error' : warnings.length ? 'warn' : 'log',
+            message: resultMessage
+        });
+
         if (errors.length) {
             ui.printResult('error', 'Failed to compile');
             ui.printDiagnostics('error', errors, {hidden: hiddenErrors});

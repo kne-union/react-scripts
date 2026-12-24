@@ -18,4 +18,14 @@ const stop = logBridge.subscribe(() => {
 logBridge.emit({source: 'compiler', message: 'still works'});
 stop();
 
+logBridge.setCompileProgress({running: true, ratio: 0.42, detail: 'building modules', label: 'Compiling'});
+assert.deepStrictEqual(logBridge.getCompileProgress(), {
+    running: true,
+    ratio: 0.42,
+    detail: 'building modules',
+    label: 'Compiling'
+});
+logBridge.setCompileProgress(null);
+assert.strictEqual(logBridge.getCompileProgress(), null);
+
 console.log('logBridge tests passed');

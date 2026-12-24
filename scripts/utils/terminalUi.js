@@ -4,6 +4,7 @@ const path = require('path');
 const util = require('util');
 const chalk = require('react-dev-utils/chalk');
 const clearConsole = require('react-dev-utils/clearConsole');
+const logBridge = require('./logBridge');
 
 const isInteractive = Boolean(process.stdout.isTTY);
 
@@ -234,6 +235,10 @@ function projectMeta() {
     return [project.version && `v${project.version}`, project.tag].filter(Boolean).join('  ');
 }
 
+function projectDirectory() {
+    return process.cwd();
+}
+
 function urlEntries() {
     if (!project.urls) {
         return [];
@@ -383,6 +388,14 @@ function pushProxy(text) {
         proxyLines.shift();
     }
     proxyRevision += 1;
+    // The CLI panel swallows these lines, so the web terminal only sees them here.
+    logBridge.emit({
+        time: new Date().toISOString(),
+        source: 'backend',
+        level: stripAnsi(line).includes('Proxy error:') ? 'error' : 'log',
+        message: line,
+        command: 'proxy'
+    });
     if (!isInteractive) {
         print(`[proxy] ${line}`);
         return;
@@ -578,6 +591,10 @@ function Screen() {
     } else {
         urls.forEach(entry => headerChildren.push(renderUrl(entry, 9)));
     }
+    headerChildren.push(h(Text, {key: 'directory', wrap},
+        h(Text, {bold: true, color: 'cyan'}, 'Directory'.padEnd(11)),
+        h(Text, {dimColor: true}, projectDirectory())
+    ));
     if (running || !result) {
         const {percent, detail, filled, rest} = progressParts();
         headerChildren.push(h(Box, {key: 'progress', justifyContent: 'space-between'},
@@ -685,6 +702,15 @@ function setDiagnostics(next) {
     diagnostics = next;
 }
 
+function publishProgress() {
+    logBridge.setCompileProgress({
+        running,
+        ratio: highest,
+        detail: lastDetail,
+        label: label || 'Compiling'
+    });
+}
+
 function begin(nextLabel, {clear = false} = {}) {
     label = nextLabel;
     startedAt = Date.now();
@@ -696,6 +722,7 @@ function begin(nextLabel, {clear = false} = {}) {
     highest = 0;
     lastDetail = STAGES.setup;
     result = null;
+    publishProgress();
     if (clear && isInteractive) {
         clearConsole();
     }
@@ -717,6 +744,7 @@ function progress(ratio, stage, ...details) {
     highest = Math.max(highest, Math.min(0.99, ratio));
     const modules = stage === 'building' && details.join(' ').match(/\d+\/\d+ modules/);
     lastDetail = modules ? modules[0] : STAGES[stage] || stage || 'finishing';
+    publishProgress();
     if (instance) {
         rerender();
     }
@@ -734,12 +762,14 @@ function complete() {
     lastDetail = 'done';
     stopClock();
     freezeCompileTime();
+    publishProgress();
     rerender();
     return new Promise(resolve => setTimeout(() => resolve(id === runId), COMPLETE_MS));
 }
 
 function end() {
     running = false;
+    publishProgress();
     stopClock();
     freezeCompileTime();
     if (holding) {
@@ -758,6 +788,7 @@ function staticResultLines(kind, title, note) {
         `${paint.inverse.bold(` ${project.name} `)}${meta ? chalk.dim(`  ${meta}`) : ''}`,
         `  ${chalk.dim(SIGNATURE.prefix)}${chalk.magenta.bold(SIGNATURE.name)}  ${chalk.dim(SIGNATURE.url)}`,
         ...urlEntries().map(({name, color, url}) => `  ${chalk[color].bold(name.padEnd(9))}${chalk.cyan(url)}`),
+        `  ${chalk.cyan.bold('Directory'.padEnd(11))}${chalk.dim(projectDirectory())}`,
         `${paint.bold(`${MARKS[kind]} ${title}`)}${time ? chalk.dim(`   ${time}`) : ''}`,
         ...(note ? [chalk.dim(note)] : []),
         '',
