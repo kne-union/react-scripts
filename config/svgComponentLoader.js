@@ -7,6 +7,22 @@ const {
   previousExportFrom,
 } = require('./svgComponent');
 
+function jsxRuntime(rootContext) {
+  if (process.env.DISABLE_NEW_JSX_TRANSFORM === 'true') {
+    return 'classic';
+  }
+
+  try {
+    require.resolve(
+      'react/jsx-runtime',
+      rootContext ? { paths: [rootContext] } : undefined
+    );
+    return 'automatic';
+  } catch (e) {
+    return 'classic';
+  }
+}
+
 module.exports = function svgComponentLoader(source) {
   const callback = this.async();
   const previousExport = previousExportFrom(source);
@@ -28,7 +44,7 @@ module.exports = function svgComponentLoader(source) {
         },
         transform: {
           react: {
-            runtime: 'classic',
+            runtime: jsxRuntime(this.rootContext),
             development: this.mode !== 'production',
           },
         },
