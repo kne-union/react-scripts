@@ -62,6 +62,23 @@ const shouldInlineRuntimeChunk = process.env.INLINE_RUNTIME_CHUNK !== 'false';
 
 const emitErrorsAsWarnings = process.env.ESLINT_NO_DEV_ERRORS === 'true';
 const disableESLintPlugin = process.env.DISABLE_ESLINT_PLUGIN === 'true';
+// The shareable config ships inside this package. Do not resolve the copy that
+// postinstall writes into the app node_modules: npm prune deletes that undeclared
+// directory and the production build then fails here.
+const eslintConfigReactAppBase = path.join(
+  __dirname,
+  'eslint-config-react-app',
+  'base.js'
+);
+const ensureReactAppEslintConfig = () => {
+  try {
+    require.resolve('eslint-config-react-app/package.json', {
+      paths: [paths.appPath],
+    });
+  } catch (error) {
+    require('../scripts/linkReactAppEslintConfig').linkInstalledReactAppEslintConfig();
+  }
+};
 
 const imageInlineSizeLimit = parseInt(
   process.env.IMAGE_INLINE_SIZE_LIMIT || '10000'
@@ -102,6 +119,9 @@ const hasJsxRuntime = (() => {
 module.exports = function (webpackEnv) {
   const isEnvDevelopment = webpackEnv === 'development';
   const isEnvProduction = webpackEnv === 'production';
+  if (!disableESLintPlugin) {
+    ensureReactAppEslintConfig();
+  }
 
   // Variable used for enabling profiling in Production
   // passed into alias object. Uses a flag if passed into the build command
@@ -750,7 +770,7 @@ module.exports = function (webpackEnv) {
           cwd: paths.appPath,
           resolvePluginsRelativeTo: __dirname,
           baseConfig: {
-            extends: [require.resolve('eslint-config-react-app/base')],
+            extends: [eslintConfigReactAppBase],
             rules: {
               ...(!hasJsxRuntime && {
                 'react/react-in-jsx-scope': 'error',
