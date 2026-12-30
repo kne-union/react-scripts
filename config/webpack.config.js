@@ -323,9 +323,7 @@ module.exports = function (webpackEnv) {
           },
         }),
         // This is only used in production mode
-        new CssMinimizerPlugin({
-          minify: CssMinimizerPlugin.lightningCssMinify,
-        }),
+        new CssMinimizerPlugin(),
       ],
     },
     resolve: {
